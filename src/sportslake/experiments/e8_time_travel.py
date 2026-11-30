@@ -81,7 +81,10 @@ def main() -> None:
     import pyarrow.compute as pc
 
     changed = [e for e, r in cur.items() if (r["version_count"] or 0) > 1]
-    ch = cdf(C.T_SILVER_EVENTS, 0)
+    # Nhật ký giao dịch cũ (>30 ngày) và file CDF cũ (>VACUUM_RETENTION_HOURS) có thể đã bị dọn,
+    # nên đọc CDF từ phiên bản cũ nhất còn trong 6 ngày gần nhất thay vì từ version 0
+    recent = [h["version"] for h in hist if h.get("timestamp", 0) >= (time.time() - 6 * 86400) * 1000]
+    ch = cdf(C.T_SILVER_EVENTS, min(recent) if recent else v_old)
     ins = ch.filter(pc.equal(ch["_change_type"], "insert")).select(["event_id", "_commit_version"]).to_pylist()
     first_v = {}
     wanted = set(changed)
