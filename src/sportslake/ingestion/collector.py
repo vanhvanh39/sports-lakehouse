@@ -110,14 +110,29 @@ class Collector:
 
     # ------------------------------------------------------------------
     def _call(self, fn, *args) -> ApiResponse | None:
-        try:
-            resp = fn(*args)
-        except QuotaExceeded as exc:
-            log.error("Hết hạn mức API: %s", exc)
-            self.scheduler.record_request(time.time(), remaining_day=0)
-            return None
-        except requests.RequestException as exc:
-            log.error("Lỗi mạng khi gọi API: %s", exc)
+        resp = None
+        for _ in range(3):
+            # Mọi request (kể cả chốt trận, thống kê) đều chờ tới khi còn chỗ trong giới hạn theo phút
+            wait_until(self.scheduler.minute_slot_free_at(time.time()), lambda: self.stop)
+            if self.stop:
+                return None
+            try:
+                resp = fn(*args)
+                break
+            except QuotaExceeded as exc:
+                msg = str(exc)
+                if "rateLimit" in msg or "429" in msg:
+                    # Vượt giới hạn theo PHÚT: chờ rồi gọi lại, không coi là hết ngân sách NGÀY
+                    log.warning("Vượt giới hạn theo phút, chờ 61s rồi gọi lại: %s", msg)
+                    wait_until(time.time() + 61, lambda: self.stop)
+                    continue
+                log.error("Hết hạn mức API trong ngày: %s", exc)
+                self.scheduler.record_request(time.time(), remaining_day=0)
+                return None
+            except requests.RequestException as exc:
+                log.error("Lỗi mạng khi gọi API: %s", exc)
+                return None
+        if resp is None:
             return None
         now = time.time()
         self.scheduler.record_request(now, resp.remaining_day)
